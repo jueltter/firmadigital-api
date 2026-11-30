@@ -1,0 +1,3 @@
+[submodule "firmadigital-api"]
+	path = firmadigital-api
+	url = ../../../development-ext/firmaec/firmadigital-api

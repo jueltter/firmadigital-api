@@ -1,73 +1,43 @@
 ################################################################################
 
-# Create a stage for downloading the application code.
-FROM alpine/git:v2.52.0 AS source
-
-ARG MAIN_DOMAIN_ARG
-RUN echo "MAIN_DOMAIN_ARG: $MAIN_DOMAIN_ARG"
-
-WORKDIR /app
-
-# Clone the repository and switch to the 5.0.0 tag
-RUN --mount=type=secret,id=ext-repository-read-token \
-    EXT_REPOSITORY_READ_TOKEN=$(cat /run/secrets/ext-repository-read-token) \
-    && git -c http.sslVerify=false clone --branch 5.2.0-minka --single-branch --depth 1 https://oauth2:${EXT_REPOSITORY_READ_TOKEN}@${MAIN_DOMAIN_ARG}/development-ext/firmaec/firmadigital-api.git
-
-################################################################################
-
 # Create a stage for downloading the application dependencies.
-FROM maven:3.9.2-eclipse-temurin-17 AS deps
+FROM docker.io/library/maven:3.9.2-eclipse-temurin-17 AS package
 
 WORKDIR /build
 
-# Download dependencies AS a separate step to take advantage of Docker's caching.
-# Leverage a cache mount to /root/.m2 so that subsequent builds don't have to
-# re-download packages.
-RUN --mount=type=bind,from=source,source=app/firmadigital-api/pom.xml,target=pom.xml \
-    --mount=type=cache,target=/root/.m2 mvn -B dependency:go-offline -DskipTests
+# Copy the project descriptor
+COPY firmadigital-api/pom.xml ./pom.xml
 
-################################################################################
+# Download dependencies
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B dependency:go-offline -DskipTests
 
-# Create a stage for building the application based on the stage with downloaded dependencies.
-FROM deps AS package
+# Copy the source code
+COPY firmadigital-api/src ./src
 
-WORKDIR /build
-
-COPY --chown=mvn:mvn --from=source ./app/firmadigital-api/src src/
-RUN --mount=type=bind,from=source,source=app/firmadigital-api/pom.xml,target=pom.xml \
-    --mount=type=cache,target=/root/.m2 \
+# Build the application artifact
+RUN --mount=type=cache,target=/root/.m2/repository \
     mvn -B package -DskipTests
 
 ################################################################################
 
 # Final stage.
-FROM quay.io/wildfly/wildfly:33.0.2.Final-jdk17
+FROM docker.io/payara/micro:6.2025.11-jdk17
+
+USER payara
 
 # Set the timezone environment variable
-ENV TZ=America/Guayaquil
+ENV TZ=America/Guayaquil \
+    FIRMADIGITAL_SERVICIO_URL=http://localhost:8080/servicio
 
-# Switch to root to copy files and set ownership
-USER root
+# Copy the post-boot.asadmin configuration file
+COPY --chown=payara:payara .gitlab-ci/container/post-boot.asadmin /opt/payara/post-boot.asadmin
 
-# Copy the WAR produced by Maven into WildFly deployments and set ownership to jboss
-COPY --chown=jboss:jboss --from=package build/target/api.war /opt/jboss/wildfly/standalone/deployments/
+# Copy the native Java health check script
+COPY --chown=payara:payara .gitlab-ci/container/HealthCheck.java /opt/payara/HealthCheck.java
 
-# Ensure WildFly picks up the deployment
-RUN sh -c 'for f in /opt/jboss/wildfly/standalone/deployments/*.war; do touch "${f}.dodeploy"; done || true'
+# Copy the compiled WAR file
+COPY --from=package --chown=payara:payara build/target/api.war /opt/payara/deployments/api.war
 
-# Preserve original docker-entrypoint if present
-RUN if [ -f /opt/jboss/tools/docker-entrypoint.sh ]; then mv /opt/jboss/tools/docker-entrypoint.sh /opt/jboss/tools/docker-entrypoint.sh.original; fi
-
-# Copy wrapper entrypoint that can add a management user at container start
-COPY container-src/main/resources/config/docker-entrypoint.sh /opt/jboss/tools/docker-entrypoint.sh
-RUN chmod +x /opt/jboss/tools/docker-entrypoint.sh && chown jboss:jboss /opt/jboss/tools/docker-entrypoint.sh
-
-# Revert to the default user from the base image
-USER jboss
-
-RUN /opt/jboss/wildfly/bin/jboss-cli.sh --commands="embed-server --server-config=standalone.xml, /system-property=firmadigital-servicio.url:add(value=\"\${env.FIRMADIGITAL_SERVICIO_URL:http://locahost:8080/servicio}\")"
-
-EXPOSE 8080 9990
-
-ENTRYPOINT ["/opt/jboss/tools/docker-entrypoint.sh"]
-CMD ["/opt/jboss/wildfly/bin/standalone.sh", "-b", "0.0.0.0", "-bmanagement", "0.0.0.0"]
+# Pass arguments to the default Payara Micro entrypoint
+CMD ["--postbootcommandfile", "/opt/payara/post-boot.asadmin", "--deploy", "/opt/payara/deployments/api.war"]
