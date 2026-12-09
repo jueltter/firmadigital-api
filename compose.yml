@@ -1,0 +1,19 @@
+name: firmadigital-api
+
+services:
+  firmadigital-api:
+    build:
+      context: .
+    container_name: firmadigital-api
+    image: firmadigital-api:local
+    restart: unless-stopped
+    ports:
+      - "8081:8080"    # HTTP port
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD-SHELL", "java /opt/payara/HealthCheck.java || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s

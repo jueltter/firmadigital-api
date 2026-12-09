@@ -1,0 +1,3 @@
+[submodule "minka-firmadigital-api"]
+	path = minka-firmadigital-api
+	url = git@github.com:jueltter/minka-firmadigital-api.git
